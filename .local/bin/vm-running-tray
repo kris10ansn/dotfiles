@@ -27,7 +27,7 @@ from virtManager.vmmenu import VMActionMenu, VMShutdownMenu
 URI = "qemu:///system"
 WATCHER = "org.kde.StatusNotifierWatcher"
 ITEM = "org.kde.StatusNotifierItem"
-ICON = "/usr/share/virt-manager/icons/hicolor/{0}x{0}/status/state_{1}.png"
+ICON = "/usr/share/virt-manager/icons/hicolor/32x32/status/state_{}.png"
 PAUSED_STATES = (libvirt.VIR_DOMAIN_PAUSED, libvirt.VIR_DOMAIN_PMSUSPENDED)
 XML = f"""
 <node><interface name="{ITEM}">
@@ -52,7 +52,14 @@ XML = f"""
 
 def load_icon(size, state):
     """Load virt-manager's icon for a VM state in the tray's ARGB format."""
-    pixbuf = GdkPixbuf.Pixbuf.new_from_file(ICON.format(size, state)).add_alpha(False, 0, 0, 0)
+    # Plasma scales the icon to fill its slot, so a transparent margin makes it look smaller.
+    margin = round(size * 0.05)
+    inner = size - 2 * margin
+    image = GdkPixbuf.Pixbuf.new_from_file(ICON.format(state)).add_alpha(False, 0, 0, 0)
+    image = image.scale_simple(inner, inner, GdkPixbuf.InterpType.BILINEAR)
+    pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, size, size)
+    pixbuf.fill(0)
+    image.copy_area(0, 0, inner, inner, pixbuf, margin, margin)
     width, height, stride = pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_rowstride()
     rgba = pixbuf.get_pixels()
     argb = bytearray()
