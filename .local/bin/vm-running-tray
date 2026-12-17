@@ -1,0 +1,257 @@
+#!/usr/bin/python3
+"""Show a system tray icon for each libvirt VM. Plasma hides the icons of VMs that are off."""
+import os
+import subprocess
+import sys
+import threading
+
+import gi
+import libvirt
+
+for namespace, version in (("DbusmenuGtk3", "0.4"), ("Dbusmenu", "0.4"), ("GdkPixbuf", "2.0"),
+                           ("Gdk", "3.0"), ("Gtk", "3.0"), ("LibvirtGLib", "1.0")):
+    gi.require_version(namespace, version)
+# gi creates these modules at runtime, so the type checker can't see them.
+from gi.repository import (
+    Dbusmenu, DbusmenuGtk3, GdkPixbuf, Gio, GLib, Gtk)  # pyright: ignore[reportAttributeAccessIssue]
+
+sys.path.insert(0, "/usr/share/virt-manager")
+from virtinst import BuildConfig
+# config first: importing baseclass before it is a circular import.
+from virtManager.config import vmmConfig
+from virtManager.baseclass import vmmGObjectUI
+from virtManager.lib.testmock import CLITestOptionsClass
+from virtManager.object.domain import vmmDomain
+from virtManager.vmmenu import VMActionMenu, VMShutdownMenu
+
+URI = "qemu:///system"
+WATCHER = "org.kde.StatusNotifierWatcher"
+ITEM = "org.kde.StatusNotifierItem"
+ICON = "/usr/share/virt-manager/icons/hicolor/{0}x{0}/status/state_{1}.png"
+PAUSED_STATES = (libvirt.VIR_DOMAIN_PAUSED, libvirt.VIR_DOMAIN_PMSUSPENDED)
+XML = f"""
+<node><interface name="{ITEM}">
+  <property name="Category" type="s" access="read"/>
+  <property name="Id" type="s" access="read"/>
+  <property name="Title" type="s" access="read"/>
+  <property name="Status" type="s" access="read"/>
+  <property name="IconName" type="s" access="read"/>
+  <property name="IconPixmap" type="a(iiay)" access="read"/>
+  <property name="ItemIsMenu" type="b" access="read"/>
+  <property name="Menu" type="o" access="read"/>
+  <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+  <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+  <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+  <method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+  <method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
+  <signal name="NewStatus"><arg type="s"/></signal>
+  <signal name="NewIcon"/>
+  <signal name="NewToolTip"/>
+</interface></node>"""
+
+
+def load_icon(size, state):
+    """Load virt-manager's icon for a VM state in the tray's ARGB format."""
+    pixbuf = GdkPixbuf.Pixbuf.new_from_file(ICON.format(size, state)).add_alpha(False, 0, 0, 0)
+    width, height, stride = pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_rowstride()
+    rgba = pixbuf.get_pixels()
+    argb = bytearray()
+    for y in range(height):
+        for i in range(y * stride, y * stride + width * 4, 4):
+            argb += rgba[i + 3:i + 4] + rgba[i:i + 3]
+    return width, height, bytes(argb)
+
+
+ICONS = {
+    state: [load_icon(size, state) for size in (22, 32)]
+    for state in ("running", "paused", "shutoff")}
+
+
+def ip_addresses(domain):
+    interfaces = domain.interfaceAddresses(libvirt.VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_LEASE)
+    return [addr["addr"] for nic in interfaces.values() for addr in nic["addrs"] or []]
+
+
+def launch_manager(*args):
+    # A separate unit, so restarting this service doesn't close virt-manager.
+    subprocess.run(["systemd-run", "--user", "--collect", "--quiet",
+                    "virt-manager", "--no-fork", *args])
+
+
+class VM:
+    """The parts of virt-manager's vmmDomain that its action menu uses."""
+
+    is_shutoff = vmmDomain.is_shutoff
+    is_runable = vmmDomain.is_runable
+    is_stoppable = vmmDomain.is_stoppable
+    is_destroyable = vmmDomain.is_destroyable
+    is_paused = vmmDomain.is_paused
+    is_cloneable = vmmDomain.is_cloneable
+
+    def __init__(self, domain):
+        self.domain = domain
+        self.state = domain.state()[0]
+        self.get_name = domain.name
+        self.startup = domain.create
+        self.suspend = domain.suspend
+        self.resume = domain.resume
+        self.shutdown = domain.shutdown
+        self.destroy = domain.destroy
+        self.abort_job = domain.abortJob
+        self.reboot = lambda: domain.reboot(0)
+        self.reset = lambda: domain.reset(0)
+        self.save = lambda meter: domain.managedSave(0)
+        self.has_managed_save = lambda: domain.hasManagedSaveImage(0)
+        self.remove_saved_image = lambda: domain.managedSaveRemove(0)
+
+    def status(self):
+        return self.state
+
+    def supports_domain_job_info(self):
+        return True
+
+
+class TrayIcon:
+    def __init__(self, bus, uuid, vm):
+        self.bus = bus
+        self.path = f"/StatusNotifierItem/{uuid}"
+        self.menu_path = f"/Menu/{uuid}"
+        self.menu = Gtk.Menu()
+        self.menu_parent = vmmGObjectUI(None, None)
+        self.menu_server = Dbusmenu.Server.new(self.menu_path)
+        self.set_vm(vm)
+        self.bus.register_object(
+            self.path, Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0],
+            self.on_call, self.on_get, None)
+        self.register()
+
+    def set_vm(self, vm):
+        self.vm = vm
+        if vm.is_shutoff():
+            self.status, self.icon, self.info = "Passive", ICONS["shutoff"], "Shut off"
+        elif vm.state in PAUSED_STATES:
+            self.status, self.icon, self.info = "Active", ICONS["paused"], "Paused"
+        else:
+            self.status, self.icon, self.info = "Active", ICONS["running"], "Running"
+        if not vm.is_shutoff():
+            self.info = " · ".join([self.info, *ip_addresses(vm.domain)])
+        self.build_menu()
+
+    def update(self, vm):
+        self.set_vm(vm)
+        self.bus.emit_signal(
+            None, self.path, ITEM, "NewStatus", GLib.Variant("(s)", (self.status,)))
+        for signal in ("NewIcon", "NewToolTip"):
+            self.bus.emit_signal(None, self.path, ITEM, signal, None)
+
+    def build_menu(self):
+        self.menu.destroy()
+        self.menu = Gtk.Menu()
+        actions = VMActionMenu(self.menu_parent, lambda: self.vm, show_open=False)
+        shutdown_actions = VMShutdownMenu(self.menu_parent, lambda: self.vm)
+        for source in (actions, shutdown_actions):
+            source.update_widget_states(self.vm)
+        # Clone, Migrate and Delete need virt-manager's own windows.
+        self.add_section(
+            item for item in actions.get_children()
+            if getattr(item, "vmm_widget_name", None) in ("run", "suspend", "resume"))
+        self.add_section(
+            item for item in shutdown_actions.get_children() if hasattr(item, "vmm_widget_name"))
+        self.add_section([
+            self.launch_item("Open", "--connect", URI, "--show-domain-console", self.vm.get_name()),
+            self.launch_item("Virtual Machine Manager")])
+        self.menu_server.set_root(DbusmenuGtk3.gtk_parse_menu_structure(self.menu))
+
+    def add_section(self, items):
+        items = [item for item in items if item.get_visible() and item.get_sensitive()]
+        if items and self.menu.get_children():
+            separator = Gtk.SeparatorMenuItem()
+            separator.show()
+            self.menu.append(separator)
+        for item in items:
+            if item.get_parent():
+                item.get_parent().remove(item)
+            self.menu.append(item)
+
+    def launch_item(self, label, *args):
+        item = Gtk.MenuItem(label=label)
+        item.connect("activate", lambda _: launch_manager(*args))
+        item.show()
+        return item
+
+    def register(self):
+        self.bus.call(
+            WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem",
+            GLib.Variant("(s)", (self.path,)), None, Gio.DBusCallFlags.NONE, -1, None, None)
+
+    def on_get(self, _conn, _sender, _path, _iface, prop):
+        name = self.vm.get_name()
+        return {
+            "Category": GLib.Variant("s", "SystemServices"),
+            "Id": GLib.Variant("s", f"vm-running-tray-{name}"),
+            "Title": GLib.Variant("s", name),
+            "Status": GLib.Variant("s", self.status),
+            "IconName": GLib.Variant("s", ""),
+            "IconPixmap": GLib.Variant("a(iiay)", self.icon),
+            "ItemIsMenu": GLib.Variant("b", False),
+            "Menu": GLib.Variant("o", self.menu_path),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", self.icon, name, self.info)),
+        }[prop]
+
+    def on_call(self, _conn, _sender, _path, _iface, method, _args, invocation):
+        if method == "Activate":
+            launch_manager("--connect", URI, "--show-domain-console", self.vm.get_name())
+        invocation.return_value(None)
+
+
+class Tray:
+    def __init__(self, conn):
+        self.conn = conn
+        self.icons = {}
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.refresh()
+        # Register again whenever Plasma's tray (re)starts.
+        Gio.bus_watch_name_on_connection(
+            self.bus, WATCHER, Gio.BusNameWatcherFlags.NONE,
+            lambda *_: [icon.register() for icon in self.icons.values()], None)
+
+    def refresh(self):
+        vms = {d.UUIDString().replace("-", ""): VM(d) for d in self.conn.listAllDomains()}
+        if self.icons.keys() - vms.keys():
+            # Plasma only drops an icon when its bus connection closes, so start over.
+            os.execv(sys.executable, [sys.executable, *sys.argv])
+        for uuid, vm in vms.items():
+            if uuid in self.icons:
+                self.icons[uuid].update(vm)
+            else:
+                self.icons[uuid] = TrayIcon(self.bus, uuid, vm)
+        return GLib.SOURCE_REMOVE
+
+    def on_lifecycle_event(self, _conn, _domain, event, _detail, _data):
+        GLib.idle_add(self.refresh)
+        if event == libvirt.VIR_DOMAIN_EVENT_STARTED:
+            # The guest gets its IP address some time after it starts.
+            GLib.timeout_add_seconds(60, self.refresh)
+
+
+def run_libvirt_events():
+    while True:
+        libvirt.virEventRunDefaultImpl()
+
+
+def main():
+    libvirt.virEventRegisterDefaultImpl()
+    conn = libvirt.open(URI)
+    vmmConfig.get_instance(BuildConfig, CLITestOptionsClass([]))
+    Gtk.Window.set_default_icon_name("virt-manager")
+    tray = Tray(conn)
+    conn.domainEventRegisterAny(
+        None, libvirt.VIR_DOMAIN_EVENT_ID_LIFECYCLE, tray.on_lifecycle_event, None)
+    # Exit if libvirt goes away; systemd starts the script again.
+    conn.registerCloseCallback(lambda *_: os._exit(1), None)
+    threading.Thread(target=run_libvirt_events, daemon=True).start()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

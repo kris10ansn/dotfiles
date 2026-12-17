@@ -1,0 +1,8 @@
+{
+    "basedpyright.analysis.extraPaths": [
+        "/usr/share/virt-manager"
+    ],
+    "basedpyright.analysis.typeCheckingMode": "standard",
+    "basedpyright.importStrategy": "useBundled",
+    "git.openRepositoryInParentFolders": "always"
+}
