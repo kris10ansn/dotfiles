@@ -14,6 +14,7 @@ pile of dotfiles in `$HOME`.
 | `local.zsh` | Machine-specific bits (hardware quirks, interface names); skipped if absent |
 | `modules/ccommit.zsh` | `ccommit`: AI-generated Conventional Commits messages via Claude (Haiku) |
 | `modules/cleanup.zsh` | `cleanup`: reclaim disk space, asking `[y/N]` per step (caches, journal, trash, orphans) |
+| `modules/dotfiles-include.zsh` | `dotfiles-include`: track a file or folder under `$HOME` in the dotfiles repo |
 | `modules/p10k.zsh` | Powerlevel10k prompt config (`p10k configure` writes back here) |
 | `templates/` | Config templates copied into projects (e.g. `prettierrc`) |
 

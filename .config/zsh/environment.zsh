@@ -30,6 +30,9 @@ export USE_POWERLINE="true"
 
 export EDITOR="nvim"
 
+# Only use the dotfiles repo at ~/.git in folders with their own .git file
+export GIT_CEILING_DIRECTORIES="$HOME"
+
 # Extend the default ls palette with source, config, and document colors.
 export LS_COLORS="${LS_COLORS:+$LS_COLORS:}"\
 "*.js=32:*.jsx=32:*.ts=32:*.tsx=32:*.py=32:*.rb=32:*.go=32:*.rs=32:*.cs=32:*.sh=32:*.zsh=32:"\

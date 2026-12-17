@@ -475,7 +475,18 @@
   # Don't show Git status in prompt for repositories whose workdir matches this pattern.
   # For example, if set to '~', the Git repository at $HOME/.git will be ignored.
   # Multiple patterns can be combined with '|': '~(|/foo)|/bar/baz/*'.
-  typeset -g POWERLEVEL9K_VCS_DISABLED_WORKDIR_PATTERN='~'
+  typeset -g POWERLEVEL9K_VCS_DISABLED_WORKDIR_PATTERN=
+
+  # Hide Git status for the dotfiles repo at ~/.git, except in folders with their own .git file.
+  function p10k-on-pre-prompt() {
+    local dir=$PWD
+    while [[ $dir == $HOME/* && ! -e $dir/.git ]]; do dir=${dir:h}; done
+    if [[ $dir == $HOME ]]; then
+      p10k display '*/vcs'=hide
+    else
+      p10k display '*/vcs'=show
+    fi
+  }
 
   # Disable the default Git status formatting.
   typeset -g POWERLEVEL9K_VCS_DISABLE_GITSTATUS_FORMATTING=true

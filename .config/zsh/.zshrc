@@ -21,6 +21,7 @@ source $ZDOTDIR/aliases.zsh
 source $ZDOTDIR/functions.zsh
 source $ZDOTDIR/modules/ccommit.zsh
 source $ZDOTDIR/modules/cleanup.zsh
+source $ZDOTDIR/modules/dotfiles-include.zsh
 source $ZDOTDIR/modules/yts.zsh
 [[ -r $ZDOTDIR/local.zsh ]] && source $ZDOTDIR/local.zsh
 

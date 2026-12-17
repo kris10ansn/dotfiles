@@ -14,9 +14,6 @@ alias vz='nvim $ZDOTDIR && reload'
 alias vn='nvim $HOME/.config/nvim/init.lua'
 alias vv='nvim $HOME/.config/nvim/'
 
-# Dotfiles repo (git dir in ~/.dotfiles, files in $HOME)
-alias dotfiles='git --git-dir=$HOME/.dotfiles --work-tree=$HOME'
-
 # Shorthands
 alias mk="mkdir"
 alias c="codium ."
