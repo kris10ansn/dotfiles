@@ -1,0 +1,13 @@
+[Unit]
+Description=Tray icon while a virtual machine is running
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/vm-running-tray
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

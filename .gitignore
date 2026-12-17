@@ -9,3 +9,8 @@
 !/tmux
 !/pacman
 
+!/systemd
+/systemd/*
+!/systemd/user
+/systemd/user/*
+!/systemd/user/vm-running-tray.service
